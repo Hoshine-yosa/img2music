@@ -1,0 +1,128 @@
+name: Image to Music Convert
+
+# 网站上的图片转音乐：用户在 yosasky.com 上传图片 -> Vercel 函数把图片提交到
+# uploads/<job_id>.png 并触发本工作流 -> 转换结果写回 results/<job_id>/，
+# Vercel 再轮询 result.json 取回 MP3/MIDI。
+# 约定：results/<job_id>/ 里有 output.mp3、output.mid、result.json（+ convert.log）。
+# 注意：本仓库的转换器是确定性的，同一张图 + 同一组选项结果完全一致。
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "任务 ID"
+        required: true
+        type: string
+      image_path:
+        description: "图片在仓库中的路径，例如 uploads/<job_id>.png"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    env:
+      JOB_ID: ${{ inputs.job_id }}
+      IMAGE_PATH: ${{ inputs.image_path }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 完整克隆：提交步骤的 pull --rebase 重试需要它（浅克隆下 rebase 不可靠）
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fluidsynth
+          which ffmpeg || sudo apt-get install -y ffmpeg
+
+      - name: 安装 Python 依赖
+        # midiutil 是必须的：作曲程序用它写 MIDI，缺了会直接报错退出；
+        # numpy + Pillow 负责图片特征分析与 NumPy 合成回退。
+        run: pip install numpy Pillow midiutil
+
+      - name: 转换图片为音乐
+        env:
+          # 显式指定仓库自带的精简版音源 soundfonts/FluidR3_GS.sf2（3 MB）：
+          # 包装器没有 --soundfont 参数，作曲程序按 IMG2MUSIC_FLUIDR3 环境变量找音源；
+          # 再加 --no-download，保证 runner 绝不去下载 141 MB 完整版。
+          IMG2MUSIC_FLUIDR3: ${{ github.workspace }}/soundfonts/FluidR3_GS.sf2
+        run: |
+          mkdir -p "results/$JOB_ID"
+          IMAGE="$GITHUB_WORKSPACE/$IMAGE_PATH"
+          LOG="results/$JOB_ID/convert.log"
+          STEM="$(basename "$IMAGE_PATH")"
+          STEM="${STEM%.*}"
+          RC=0
+          if [ ! -f "$IMAGE" ]; then
+            echo "找不到图片：$IMAGE_PATH" | tee "$LOG"
+            RC=1
+          else
+            # 不加 --auto-ai：runner 里没有 API 密钥，只用规则选乐器。
+            # --check 默认开启，对位法检查报告会一并打进日志。
+            python3 img2music.py "$IMAGE" --auto-instruments --no-download \
+              --out-dir "results/$JOB_ID" > "$LOG" 2>&1 || RC=$?
+          fi
+          MID="results/$JOB_ID/$STEM-ens.mid"
+          MP3="results/$JOB_ID/$STEM-ens.mp3"
+          WAV="results/$JOB_ID/$STEM-ens.wav"
+          # 从转换器的 stdout 解析结果写 result.json（只认程序实际打印的行，不编造数值）：
+          #   调性调式：E 利底亚调式 (Lydian)
+          #   速度 BPM：99
+          #   音符总数：173（上声部长笛 63 个 + 下声部单簧管 25 个 + 和声垫 27 个 + ...）
+          #   自动选乐器（5 件）：双簧管 + 单簧管 + 弦乐合奏 + 大提琴 + 原声吉他—— ...
+          # 转换失败时同样写 result.json（status=error），本步骤始终 exit 0，
+          # 保证提交步骤一定能把结果推回去，Vercel 侧轮询不会死等。
+          python3 - "$LOG" "results/$JOB_ID/result.json" "$MID" "$MP3" "$RC" <<'EOF'
+          import json, re, sys
+          from pathlib import Path
+          log_path, out_path, mid_path, mp3_path, rc = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+          log = Path(log_path).read_text(encoding="utf-8", errors="replace")
+          mid_ok = Path(mid_path).is_file() and Path(mid_path).stat().st_size > 0
+          mp3_ok = Path(mp3_path).is_file() and Path(mp3_path).stat().st_size > 0
+          if rc != 0 or not (mid_ok and mp3_ok):
+              tail = "\n".join([l for l in log.splitlines() if l.strip()][-5:])
+              msg = tail[-500:] if tail else f"转换失败（退出码 {rc}）"
+              Path(out_path).write_text(json.dumps({"status": "error", "message": msg}, ensure_ascii=False), encoding="utf-8")
+          else:
+              key = re.search(r"调性调式：(.+)", log)
+              bpm = re.search(r"速度 BPM：(\d+)", log)
+              notes = re.search(r"音符总数：(\d+)", log)
+              cast = re.search(r"自动选乐器（5 件）：(.+?)——", log)
+              instruments = [s.strip() for s in cast.group(1).split("+")] if cast else []
+              result = {
+                  "status": "done",
+                  "key": key.group(1).strip() if key else "",
+                  "bpm": int(bpm.group(1)) if bpm else 0,
+                  "instruments": instruments,
+                  "notes": int(notes.group(1)) if notes else 0,
+              }
+              Path(out_path).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+          EOF
+          # 改名成约定文件名；删掉中间文件（WAV 约 4 MB，不必进仓库）。
+          if [ -f "$MID" ]; then mv "$MID" "results/$JOB_ID/output.mid"; fi
+          if [ -f "$MP3" ]; then mv "$MP3" "results/$JOB_ID/output.mp3"; fi
+          rm -f "$WAV" "results/$JOB_ID/$STEM-ens.mid" "results/$JOB_ID/$STEM-ens.mp3"
+          cat "results/$JOB_ID/result.json"
+
+      - name: 提交结果
+        run: |
+          git config user.name "img2music-bot"
+          git config user.email "img2music-bot@users.noreply.github.com"
+          git add "results/$JOB_ID/"
+          git commit -m "convert result $JOB_ID" || echo "nothing to commit"
+          # 多个任务并发时 push 可能冲突：pull --rebase 后重试，最多 5 次。
+          OK=0
+          for i in 1 2 3 4 5; do
+            if git pull --rebase && git push; then OK=1; break; fi
+            echo "push 失败，第 $i 次重试…"
+            sleep 5
+          done
+          if [ "$OK" = "0" ]; then echo "push 失败，已重试 5 次"; exit 1; fi
