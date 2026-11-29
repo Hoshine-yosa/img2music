@@ -31,16 +31,22 @@ sudo apt-get install fluidsynth        # Debian/Ubuntu
 brew install fluid-synth               # macOS
 ```
 
-音源（SoundFont，渲染真实音色用）：
+音源（SoundFont，渲染真实音色用）——程序自带，不用另外装：
 
-- FluidR3 GM（默认，必需）：https://github.com/urish/cinto/raw/master/media/FluidR3%20GM.sf2
-  放到 `~/workspace/soundfonts/FluidR3_GM.sf2`（或用 `--soundfont` 指定路径，
-  也可用环境变量 `IMG2MUSIC_SF2_DIR` 改目录）。
+- 仓库里自带精简版音源 `soundfonts/FluidR3_GS.sf2`（3 MB，MIT），离线也能出声。
+- 首次使用时程序会自动下载完整版 FluidR3 GM（141 MB）到
+  `~/.cache/img2music/`，只下一次，之后缓存复用；下载失败就用自带精简版。
+  不想下载就加 `--no-download`。
+- 也可以自己指定音源：`--soundfont 路径`，或环境变量 `IMG2MUSIC_FLUIDR3` /
+  `IMG2MUSIC_SF2_DIR`。
 - 音乐会竖琴（可选，竖琴琶音用它更好听）：
   FreePats `ConcertHarp-20200702.sf2`，放到
-  `~/workspace/soundfonts/orchestral/ConcertHarp-SF2-20200702/`。
+  `~/workspace/soundfonts/orchestral/ConcertHarp-SF2-20200702/`；
+  没有它时竖琴自动用 FluidR3 自带的竖琴（GM 46）。
 
-没有 fluidsynth 或音源时自动回退到内置 NumPy 加法合成（只有两个主声部）。
+fluidsynth 本身需要另外安装一次（`sudo apt-get install fluidsynth` /
+`brew install fluid-synth`）；没有它时自动回退到内置 NumPy 加法合成
+（只有两个主声部）。
 
 ## 用法
 
@@ -53,6 +59,7 @@ img2music 照片.jpg --instruments oboe-clarinet
 img2music 照片.jpg --out-dir ~/Desktop              # 换输出目录（默认 outputs/）
 img2music 照片.jpg --no-check                       # 跳过对位法检查报告
 img2music 照片.jpg --no-soundfont                   # 不用真实音源
+img2music 照片.jpg --no-download                    # 不自动下载完整音源（用自带精简版）
 ```
 
 乐器组合（`--instruments`）：

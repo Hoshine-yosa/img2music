@@ -24,6 +24,11 @@
   <名字>.mid / .wav / .mp3        主版本（五声部加 -ens 后缀）
   <名字>-<乐器组合>.mp3           换乐器组合时的版本
 
+音源配套：程序自带精简版音源 soundfonts/FluidR3_GS.sf2（3 MB），离线也能出声；
+首次使用会自动下载完整版 FluidR3（141 MB）到 ~/.cache/img2music/，之后缓存复用。
+不想下载就加 --no-download。也可以自己放音源文件，见 combined/ 程序里的
+resolve_soundfont() 顺序说明。
+
 内部调用：combined/img2music2_combined.py（作曲 + 检查）与
 combined/render_pairs.py（换乐器组合重渲染）。生成是确定性的：
 同一张图、同一组选项，跑多少次结果都一样。
@@ -106,6 +111,11 @@ def main() -> None:
     parser.add_argument(
         "--no-soundfont", action="store_true", help="不用 fluidsynth 真实音源"
     )
+    parser.add_argument(
+        "--no-download",
+        action="store_true",
+        help="不自动下载完整音源（找不到时用自带的精简版音源）",
+    )
     args = parser.parse_args()
 
     image = Path(args.image).expanduser()
@@ -134,6 +144,8 @@ def main() -> None:
         cmd.append("--check")
     if args.no_soundfont:
         cmd.append("--no-soundfont")
+    if args.no_download:
+        cmd.append("--no-download")
     combined_out = run(cmd, env)
 
     bpm_match = re.search(r"速度 BPM：(\d+)", combined_out)

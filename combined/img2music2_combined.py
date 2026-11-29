@@ -59,6 +59,7 @@ img2music2_combined.py — 图片转双声部对位音乐生成器（V1 + V3 合
 
 import argparse
 import math
+import os
 import shutil
 import struct
 import subprocess
@@ -147,8 +148,85 @@ HARP_SF2 = (
     / "ConcertHarp-20200702.sf2"
 )
 
-# 默认 fluidsynth 音源（合并版新增）：FluidR3 GM 全套音色；不存在时回退 NumPy 合成。
-DEFAULT_SOUNDFONT = Path.home() / "workspace" / "soundfonts" / "FluidR3_GM.sf2"
+# 音源配套：程序自带精简版音源，首次使用自动下载完整版（只下一次，缓存复用）。
+# 完整版 FluidR3 GM（141 MB，MIT）：https://github.com/urish/cinto/raw/master/media/FluidR3%20GM.sf2
+FLUIDR3_URL = "https://github.com/urish/cinto/raw/master/media/FluidR3%20GM.sf2"
+FLUIDR3_SIZE = 148398306  # 字节，下载后校验用
+SOUNDFONT_CACHE_DIR = Path.home() / ".cache" / "img2music"
+# 程序自带的精简版音源（FluidR3 GS，3 MB，MIT，与完整版同作者）：
+# 放在仓库根目录的 soundfonts/ 下，离线也能出声。
+BUNDLED_SOUNDFONT = (
+    Path(__file__).resolve().parent.parent / "soundfonts" / "FluidR3_GS.sf2"
+)
+
+
+def _download_file(url: str, dest: Path, expected_size: int) -> bool:
+    """流式下载文件到 dest；校验 RIFF 头与大小，任何失败返回 False（不抛异常）。"""
+    import urllib.request
+
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".tmp")
+        req = urllib.request.Request(url, headers={"User-Agent": "img2music/1.0"})
+        downloaded = 0
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as fp:
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                fp.write(chunk)
+                downloaded += len(chunk)
+                if downloaded // (20 * 1024 * 1024) != (downloaded - len(chunk)) // (20 * 1024 * 1024):
+                    print(f"  已下载 {downloaded // (1024 * 1024)} MB…", flush=True)
+        with open(tmp, "rb") as fp:
+            head = fp.read(4)
+        if head != b"RIFF" or tmp.stat().st_size < expected_size * 0.9:
+            tmp.unlink(missing_ok=True)
+            return False
+        tmp.replace(dest)
+        return True
+    except Exception:
+        return False
+
+
+def resolve_soundfont(
+    soundfont_arg: Optional[str],
+    allow_download: bool = True,
+) -> Optional[Path]:
+    """按顺序找可用的 fluidsynth 音源，找不到完整版时自动下载。
+
+    顺序：--soundfont 参数 → IMG2MUSIC_FLUIDR3 环境变量 →
+    IMG2MUSIC_SF2_DIR/FluidR3_GM.sf2 → ~/workspace/soundfonts/FluidR3_GM.sf2 →
+    ~/.cache/img2music/FluidR3_GM.sf2（首次使用自动下载）→
+    程序自带的 soundfonts/FluidR3_GS.sf2（3 MB 精简版）→ 无。
+    返回 None 表示没有任何音源（调用方回退 NumPy 合成）。
+    """
+    if soundfont_arg:
+        p = Path(soundfont_arg)
+        return p if p.exists() else None
+    env_path = os.environ.get("IMG2MUSIC_FLUIDR3")
+    if env_path and Path(env_path).exists():
+        return Path(env_path)
+    sf2_dir = os.environ.get("IMG2MUSIC_SF2_DIR")
+    if sf2_dir:
+        p = Path(sf2_dir) / "FluidR3_GM.sf2"
+        if p.exists():
+            return p
+    home_sf = Path.home() / "workspace" / "soundfonts" / "FluidR3_GM.sf2"
+    if home_sf.exists():
+        return home_sf
+    cache_sf = SOUNDFONT_CACHE_DIR / "FluidR3_GM.sf2"
+    if cache_sf.exists():
+        return cache_sf
+    if allow_download:
+        print("首次使用：正在下载完整音源 FluidR3（141 MB，一次下载，之后缓存使用）…")
+        if _download_file(FLUIDR3_URL, cache_sf, FLUIDR3_SIZE):
+            print(f"下载完成：{cache_sf}")
+            return cache_sf
+        print("警告：完整音源下载失败，改用程序自带的精简版音源。")
+    if BUNDLED_SOUNDFONT.exists():
+        return BUNDLED_SOUNDFONT
+    return None
 
 
 class NoSolutionError(Exception):
@@ -1325,16 +1403,19 @@ def render_wav_file(
     extra_voices: Optional[
         List[Tuple[List[Dict[str, float]], int, str, Tuple[float, float], Optional[Path]]]
     ] = None,
+    allow_download: bool = True,
 ) -> None:
     """WAV 渲染入口：优先 fluidsynth 真实音色，不可用时回退内置 NumPy 合成。
 
-    回退时只打印一行警告。--no-soundfont 时直接用 NumPy 合成，不打印警告。
+    音源按 resolve_soundfont() 的顺序查找：找不到完整版时首次自动下载，
+    下载失败则用程序自带的精简版，再没有才回退 NumPy 合成。
+    --no-soundfont 时直接用 NumPy 合成，不打印警告。
     注意：NumPy 回退只渲染上、下两个主声部（附加声部仅 fluidsynth 渲染）。
     """
     if not no_soundfont:
-        sf_path = Path(soundfont) if soundfont else DEFAULT_SOUNDFONT
-        if not sf_path.exists():
-            print(f"警告：音源文件不存在：{sf_path}，已回退到内置 NumPy 合成。")
+        sf_path = resolve_soundfont(soundfont, allow_download=allow_download)
+        if sf_path is None:
+            print("警告：找不到可用音源，已回退到内置 NumPy 合成。")
         elif shutil.which("fluidsynth") is None:
             print("警告：未找到 fluidsynth，已回退到内置 NumPy 合成。")
         elif synthesize_wav_fluidsynth(
@@ -1724,6 +1805,11 @@ def parse_cli_args() -> argparse.Namespace:
         help="不用 fluidsynth 音源，改用内置 NumPy 加法合成",
     )
     parser.add_argument(
+        "--no-download",
+        action="store_true",
+        help="不自动下载完整音源（找不到时用自带的精简版音源）",
+    )
+    parser.add_argument(
         "--ensemble",
         action="store_true",
         help="合奏模式：在双声部之外加 3 个声部——弦乐和声垫、大提琴低音、竖琴琶音",
@@ -1781,6 +1867,7 @@ def main() -> None:
     render_wav_file(
         upper_notes, lower_notes, bpm, wav_path,
         args.soundfont, args.no_soundfont, extra_voices,
+        allow_download=not args.no_download,
     )
 
     tonic_name = str(features["tonic_name"])

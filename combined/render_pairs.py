@@ -11,21 +11,49 @@ import subprocess
 import sys
 import wave
 from pathlib import Path
+from typing import Optional
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from verify_two_voice import parse_midi  # noqa: E402
 
-# 音源路径：可用环境变量覆盖；默认放在 ~/workspace/soundfonts/（见 README）
+# 音源路径：可用环境变量覆盖；默认放在 ~/workspace/soundfonts/（见 README）。
+# 找不到完整版时依次用缓存（自动下载的）与程序自带的精简版。
 SF2_DIR = Path(os.environ.get("IMG2MUSIC_SF2_DIR", Path.home() / "workspace" / "soundfonts"))
-FLUIDR3 = os.environ.get("IMG2MUSIC_FLUIDR3", str(SF2_DIR / "FluidR3_GM.sf2"))
-HARP = os.environ.get(
+_CACHE_DIR = Path.home() / ".cache" / "img2music"
+_BUNDLED_DIR = Path(__file__).resolve().parent.parent / "soundfonts"
+
+
+def _resolve_sf2(name: str) -> Optional[str]:
+    """找一个音源文件：环境变量 → ~/workspace/soundfonts → 缓存 → 自带精简版。"""
+    env = os.environ.get(f"IMG2MUSIC_{name}")
+    if env and os.path.exists(env):
+        return env
+    for cand in (
+        SF2_DIR / name,
+        _CACHE_DIR / name,
+        _BUNDLED_DIR / name,
+    ):
+        if cand.exists():
+            return str(cand)
+    return None
+
+
+FLUIDR3 = _resolve_sf2("FluidR3_GM.sf2") or _resolve_sf2("FluidR3_GS.sf2") or str(
+    SF2_DIR / "FluidR3_GM.sf2"
+)
+_HARP_PATH = os.environ.get(
     "IMG2MUSIC_HARP",
     str(SF2_DIR / "orchestral" / "ConcertHarp-SF2-20200702" / "ConcertHarp-20200702.sf2"),
 )
+# FreePats 音乐会竖琴缺失时用 FluidR3 自带的竖琴（GM 46）代替
+HARP = _HARP_PATH if os.path.exists(_HARP_PATH) else FLUIDR3
+HARP_PROGRAM = 0 if os.path.exists(_HARP_PATH) else 46
 
 # (名字, 上声部音源, 上声部 GM 号, 下声部音源, 下声部 GM 号)
 PAIRS = [
-    ("flute-harp", FLUIDR3, 73, HARP, 0),        # 长笛 + 音乐会竖琴：田园日落
+    ("flute-harp", FLUIDR3, 73, HARP, HARP_PROGRAM),  # 长笛 + 音乐会竖琴：田园日落
     ("violin-cello", FLUIDR3, 40, FLUIDR3, 42),  # 小提琴 + 大提琴：温暖弦乐二重奏
     ("oboe-clarinet", FLUIDR3, 68, FLUIDR3, 71),  # 双簧管 + 单簧管：木管二重奏
 ]
