@@ -65,13 +65,16 @@ def fail(message: str) -> "SystemExit":
 
 
 def run(cmd, env):
-    """跑一条子命令；失败时把它的输出打印出来并退出。"""
+    """跑一条子命令；失败时把它的输出打印出来并退出。
+
+    stderr 只要有内容就打印（作曲程序把“放宽约束重试”这类提示写在 stderr）。
+    """
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
     if proc.stdout:
         print(proc.stdout, end="")
+    if proc.stderr:
+        print(proc.stderr, end="", file=sys.stderr)
     if proc.returncode != 0:
-        if proc.stderr:
-            print(proc.stderr, file=sys.stderr)
         raise SystemExit(proc.returncode)
     return proc.stdout
 

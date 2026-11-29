@@ -151,6 +151,19 @@ HARP_SF2 = (
 DEFAULT_SOUNDFONT = Path.home() / "workspace" / "soundfonts" / "FluidR3_GM.sf2"
 
 
+class NoSolutionError(Exception):
+    """束搜索在某一步找不到合法解（携带失败的步号）。"""
+
+    def __init__(self, step: int):
+        super().__init__(step)
+        self.step = step
+
+
+# 全局放宽开关：严格求解失败时，main() 会打开它并重试一次（仅放宽
+# “跳进后必须折返”的候选过滤，强拍协和、平行五八度等硬规则不动）。
+_RELAX_RECOVERY = False
+
+
 def exit_with_error(message: str) -> None:
     """以清晰的中文提示终止程序，不打印 Python 异常堆栈。"""
     print(f"错误：{message}", file=sys.stderr)
@@ -622,7 +635,7 @@ def solve_two_voice_counterpoint(
                     for d in raw_l
                     if LOWER_MIN_DEG <= d <= LOWER_MAX_DEG
                     and abs(midi_cache[d] - ml_prev) <= 7
-                    and (l_rev == 0 or d == l_prev + l_rev)
+                    and (l_rev == 0 or d == l_prev + l_rev or _RELAX_RECOVERY)
                 ]
 
             # 2. 上声部候选动作（若有未解决的弱拍不协和，则取消休止强制解决）
@@ -652,7 +665,7 @@ def solve_two_voice_counterpoint(
                     for d in raw_u
                     if UPPER_MIN_DEG <= d <= UPPER_MAX_DEG
                     and abs(midi_cache[d] - mu_prev) <= 7
-                    and (u_rev == 0 or d == u_prev + u_rev)
+                    and (u_rev == 0 or d == u_prev + u_rev or _RELAX_RECOVERY)
                 ]
 
             # 3. 逐一检验七条对位法硬性约束
@@ -874,7 +887,7 @@ def solve_two_voice_counterpoint(
                         next_beam_map[key] = cand
 
         if not next_beam_map:
-            exit_with_error(f"对位求解在第 {step} 步未找到合法解，请尝试其他图片。")
+            raise NoSolutionError(step)
 
         next_beam = sorted(
             next_beam_map.values(),
@@ -1725,7 +1738,22 @@ def main() -> None:
     hsv = load_and_validate_image(args.image)
     features = analyze_image_features(hsv)
     upper_plan, lower_onsets = build_rhythm_skeleton(features)
-    timeline = solve_two_voice_counterpoint(features, upper_plan, lower_onsets)
+    try:
+        timeline = solve_two_voice_counterpoint(features, upper_plan, lower_onsets)
+    except NoSolutionError as exc:
+        # 严格求解无解（多为终止式强制音与跳进折返冲突）：放宽折返约束重试一次。
+        # 其余硬规则（强拍协和、平行五八度、不协和解决）仍然全程生效；
+        # 若重试后仍有跳进未折返，--check 报告会如实标出。
+        global _RELAX_RECOVERY
+        _RELAX_RECOVERY = True
+        print(
+            f"提示：第 {exc.step} 步严格求解无解，已放宽跳进折返约束重试一次。",
+            file=sys.stderr,
+        )
+        try:
+            timeline = solve_two_voice_counterpoint(features, upper_plan, lower_onsets)
+        except NoSolutionError as exc2:
+            exit_with_error(f"对位求解在第 {exc2.step} 步未找到合法解，请尝试其他图片。")
     upper_notes, lower_notes = timeline_to_note_events(timeline, features)
 
     out_prefix = args.out if args.out else Path(args.image).stem
