@@ -10,6 +10,7 @@
   img2music 照片.jpg --instruments flute-harp        # 换乐器组合（见下）
   img2music 照片.jpg --instruments violin-cello
   img2music 照片.jpg --instruments oboe-clarinet
+  img2music 照片.jpg --auto-instruments              # 按图片内容自动选乐器（暖->柔和，冷->凌厉）
   img2music 照片.jpg --out-dir ~/Desktop              # 换输出目录（默认 outputs/）
   img2music 照片.jpg --no-check                       # 跳过对位法检查报告
   img2music 照片.jpg --no-soundfont                   # 不用真实音源，改用内置合成
@@ -19,6 +20,18 @@
   flute-harp       长笛 + 音乐会竖琴（田园、落日、花）
   violin-cello     小提琴 + 大提琴（温暖、抒情）
   oboe-clarinet    双簧管 + 单簧管（木管二重奏）
+  trumpet-horn     小号 + 圆号（冷、暗、凌厉）
+  piano-cello      钢琴 + 大提琴（暗、沉稳安静）
+
+自动选乐器（--auto-instruments，2026-11-29 新增）：
+  先量图片的暖色/冷色占比、亮度、饱和度、对比度、暗部占比，再按规则选组合，
+  见 combined/select_instruments.py。不只选两个乐器：主旋律对子 +
+  合奏三声部（和声垫、低音、琶音）一共 5 件乐器都按图片配好，做进主版本里。
+  暖 76% 的菊花图选长笛 + 竖琴、弦乐垫 + 大提琴 + 竖琴；
+  冷 69% 的绝区零图选小号 + 圆号、合唱垫 + 低音提琴 + 钢琴。
+  想再加 AI 视觉复核时，密钥只从环境变量 IMG2MUSIC_AI_API_KEY 读
+  （见 select_instruments.py 说明），绝不写进代码或仓库；
+  没配密钥就只用规则选，不报错。
 
 输出（都在输出目录里，以图片文件名命名）：
   <名字>.mid / .wav / .mp3        主版本（五声部加 -ens 后缀）
@@ -61,7 +74,9 @@ def user_site() -> str:
         pass
     return str(Path.home() / ".local" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
 
-INSTRUMENTS = ["flute-clarinet", "flute-harp", "violin-cello", "oboe-clarinet"]
+INSTRUMENTS = ["flute-clarinet", "flute-harp", "violin-cello", "oboe-clarinet",
+               "trumpet-horn", "piano-cello"]
+SELECT_INSTRUMENTS = HERE / "combined" / "select_instruments.py"
 
 
 def fail(message: str) -> "SystemExit":
@@ -99,8 +114,18 @@ def main() -> None:
     parser.add_argument(
         "--instruments",
         choices=INSTRUMENTS,
-        default="flute-clarinet",
-        help="主旋律乐器组合（默认长笛 + 单簧管）",
+        default=None,
+        help="主旋律乐器组合（默认长笛 + 单簧管；与 --auto-instruments 同给时以它为准）",
+    )
+    parser.add_argument(
+        "--auto-instruments",
+        action="store_true",
+        help="按图片内容自动选乐器（暖->柔和，冷->凌厉），见 select_instruments.py",
+    )
+    parser.add_argument(
+        "--auto-ai",
+        action="store_true",
+        help="自动选乐器时再加 AI 视觉复核（需配好 IMG2MUSIC_AI_API_KEY 等环境变量）",
     )
     parser.add_argument(
         "--out-dir",
@@ -126,6 +151,30 @@ def main() -> None:
     out_dir = Path(args.out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # 选乐器：显式 --instruments 优先；否则 --auto-instruments 按图片内容选；否则默认
+    # 自动选乐器会把整套 5 件乐器都配好（主旋律对子 + 合奏三声部），不只两个。
+    instruments = args.instruments or "flute-clarinet"
+    auto_casting = None
+    if args.auto_instruments and not args.instruments:
+        if not SELECT_INSTRUMENTS.exists():
+            raise fail(f"找不到自动选乐器程序：{SELECT_INSTRUMENTS}")
+        sel_cmd = [sys.executable, str(SELECT_INSTRUMENTS), str(image), "--json"]
+        if args.auto_ai:
+            sel_cmd.append("--ai")
+        sel = subprocess.run(sel_cmd, capture_output=True, text=True)
+        if sel.returncode != 0:
+            print(f"警告：自动选乐器失败（{sel.stderr.strip()[:200]}），改用默认长笛 + 单簧管",
+                  file=sys.stderr)
+        else:
+            import json as _json
+            picked = _json.loads(sel.stdout)
+            instruments = picked["pair"]
+            auto_casting = {c["voice"]: c["program"] for c in picked["casting"]}
+            casting_cn = (f"{picked['pair_name']} + {picked['trio_name']}")
+            print(f"自动选乐器（5 件）：{casting_cn}—— {picked['reason']}")
+            if picked["ai"]["used"]:
+                print(f"AI 复核：{picked['ai']['reason']}")
+
     stem = image.stem
     prefix = out_dir / (stem + ("-ens" if args.voices == 5 else ""))
 
@@ -146,6 +195,14 @@ def main() -> None:
         cmd.append("--no-soundfont")
     if args.no_download:
         cmd.append("--no-download")
+    if auto_casting is not None:
+        # 自动选乐器的整套配器直接做进主版本（主旋律对子 + 合奏三声部）
+        cmd += ["--upper-program", str(auto_casting["upper"]),
+                "--lower-program", str(auto_casting["lower"])]
+        if args.voices == 5:
+            cmd += ["--pad-program", str(auto_casting["pad"]),
+                    "--bass-program", str(auto_casting["bass"]),
+                    "--arp-program", str(auto_casting["arp"])]
     combined_out = run(cmd, env)
 
     bpm_match = re.search(r"速度 BPM：(\d+)", combined_out)
@@ -154,7 +211,9 @@ def main() -> None:
     bpm = int(bpm_match.group(1))
 
     made = [prefix.with_suffix(".mid"), prefix.with_suffix(".wav")]
-    if args.instruments != "flute-clarinet":
+    # 自动选乐器时主版本已经是整套配器，不用再单独渲对子版；
+    # 显式 --instruments 才把对子版另渲一份 MP3。
+    if instruments != "flute-clarinet" and auto_casting is None:
         if not RENDER_PAIRS.exists():
             raise fail(f"找不到换乐器程序：{RENDER_PAIRS}")
         run(
@@ -165,11 +224,11 @@ def main() -> None:
                 str(bpm),
                 str(prefix),
                 "--pair",
-                args.instruments,
+                instruments,
             ],
             env,
         )
-        made.append(Path(f"{prefix}-{args.instruments}.mp3"))
+        made.append(Path(f"{prefix}-{instruments}.mp3"))
     else:
         # 主版本也转一份 MP3，方便直接听
         mp3 = prefix.with_suffix(".mp3")

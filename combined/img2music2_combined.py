@@ -1124,20 +1124,26 @@ def write_midi_file(
     bpm: int,
     output_path: Path,
     extra_tracks: Optional[List[Tuple[str, int, List[Dict[str, float]]]]] = None,
+    main_programs: Optional[Tuple[int, str, int, str]] = None,
 ) -> None:
     """将双声部音符导出为标准 MIDI 文件（轨 0：长笛 73；轨 1：单簧管 71）。
 
     extra_tracks 为合奏模式的附加声部：(轨道名, GM 号, 音符列表)，依次接在
     主声部之后，通道号与轨道号相同。缺省时只写双声部。
+    main_programs 为选乐器环节的结果 (上声部 GM 号, 上声部英文名,
+    下声部 GM 号, 下声部英文名)，缺省时用长笛 + 单簧管。
     """
     if MIDIFile is None:
         exit_with_error("未检测到 midiutil 库，请先运行：pip install midiutil")
 
     extra_tracks = extra_tracks or []
     midi = MIDIFile(2 + len(extra_tracks))
+    if main_programs is None:
+        main_programs = (GM_FLUTE, "Flute", GM_CLARINET, "Clarinet")
+    u_prog, u_name, l_prog, l_name = main_programs
     track_configs = [
-        (0, 0, "Upper - Flute", GM_FLUTE, upper_notes),
-        (1, 1, "Lower - Clarinet", GM_CLARINET, lower_notes),
+        (0, 0, f"Upper - {u_name}", u_prog, upper_notes),
+        (1, 1, f"Lower - {l_name}", l_prog, lower_notes),
     ]
     for i, (name, program, notes) in enumerate(extra_tracks):
         track_configs.append((2 + i, 2 + i, name, program, notes))
@@ -1325,13 +1331,15 @@ def synthesize_wav_fluidsynth(
     extra_voices: Optional[
         List[Tuple[List[Dict[str, float]], int, str, Tuple[float, float], Optional[Path]]]
     ] = None,
+    main_programs: Optional[Tuple[int, str, int, str]] = None,
 ) -> bool:
-    """用 fluidsynth 真实音色渲染立体声 WAV（上声部长笛偏左、下声部单簧管偏右）。
+    """用 fluidsynth 真实音色渲染立体声 WAV（上声部偏左、下声部偏右）。
 
     每个声部分别渲染后按声像混合，峰值归一化到 0.89。成功返回 True；
     任何失败返回 False（不打印，由调用方统一打印一行回退警告）。
     extra_voices 为合奏模式的附加声部：(音符, GM 号, 轨道名, 声像, 音源覆盖)，
     音源覆盖为 None 时用主音源。
+    main_programs 为选乐器环节的结果，缺省时用长笛 + 单簧管。
     """
     if MIDIFile is None or shutil.which("fluidsynth") is None:
         return False
@@ -1348,9 +1356,12 @@ def synthesize_wav_fluidsynth(
     try:
         with tempfile.TemporaryDirectory(prefix="img2music2_sf_") as tmp:
             tmpdir = Path(tmp)
+            if main_programs is None:
+                main_programs = (GM_FLUTE, "Flute", GM_CLARINET, "Clarinet")
+            u_prog, u_name, l_prog, l_name = main_programs
             voices = [
-                (upper_notes, GM_FLUTE, "Upper - Flute", (0.62, 0.38), None),
-                (lower_notes, GM_CLARINET, "Lower - Clarinet", (0.38, 0.62), None),
+                (upper_notes, u_prog, f"Upper - {u_name}", (0.62, 0.38), None),
+                (lower_notes, l_prog, f"Lower - {l_name}", (0.38, 0.62), None),
             ]
             voices += list(extra_voices or [])
             stereo = np.zeros((total_samples, 2), dtype=np.float32)
@@ -1404,6 +1415,7 @@ def render_wav_file(
         List[Tuple[List[Dict[str, float]], int, str, Tuple[float, float], Optional[Path]]]
     ] = None,
     allow_download: bool = True,
+    main_programs: Optional[Tuple[int, str, int, str]] = None,
 ) -> None:
     """WAV 渲染入口：优先 fluidsynth 真实音色，不可用时回退内置 NumPy 合成。
 
@@ -1420,7 +1432,7 @@ def render_wav_file(
             print("警告：未找到 fluidsynth，已回退到内置 NumPy 合成。")
         elif synthesize_wav_fluidsynth(
             upper_notes, lower_notes, bpm, output_path, sf_path,
-            extra_voices=extra_voices,
+            extra_voices=extra_voices, main_programs=main_programs,
         ):
             return
         else:
@@ -1814,6 +1826,26 @@ def parse_cli_args() -> argparse.Namespace:
         action="store_true",
         help="合奏模式：在双声部之外加 3 个声部——弦乐和声垫、大提琴低音、竖琴琶音",
     )
+    parser.add_argument(
+        "--upper-program", type=int, default=GM_FLUTE,
+        help="上声部乐器 GM 号（默认 73 长笛；--auto-instruments 时由选乐器环节给）",
+    )
+    parser.add_argument(
+        "--lower-program", type=int, default=GM_CLARINET,
+        help="下声部乐器 GM 号（默认 71 单簧管；--auto-instruments 时由选乐器环节给）",
+    )
+    parser.add_argument(
+        "--pad-program", type=int, default=GM_STRINGS,
+        help="合奏和声垫乐器 GM 号（默认 48 弦乐合奏）",
+    )
+    parser.add_argument(
+        "--bass-program", type=int, default=GM_CELLO,
+        help="合奏低音乐器 GM 号（默认 42 大提琴）",
+    )
+    parser.add_argument(
+        "--arp-program", type=int, default=GM_HARP,
+        help="合奏琶音乐器 GM 号（默认 46 竖琴；有 FreePats 音乐会竖琴时用它）",
+    )
     return parser.parse_args()
 
 
@@ -1851,23 +1883,40 @@ def main() -> None:
     extra_voices = None
     if args.ensemble:
         pad_notes, bass_notes, harp_notes = build_extra_voices(features)
+        # 合奏三声部的乐器由 --pad/--bass/--arp-program 指定（默认 48/42/46）；
+        # 竖琴 46 且有 FreePats 音乐会竖琴时，用它（程序 0 + 专用音源），音色更好。
         harp_sf2 = HARP_SF2 if HARP_SF2.exists() else None
-        harp_program = 0 if harp_sf2 is not None else GM_HARP
+        arp_prog = args.arp_program
+        arp_sf2 = harp_sf2 if (arp_prog == GM_HARP and harp_sf2 is not None) else None
+        arp_midi_prog = 0 if arp_sf2 is not None else arp_prog
+        pad_name = {48: "Pad - Strings", 52: "Pad - Choir",
+                    88: "Pad - Synth", 89: "Pad - Synth 2"}.get(args.pad_program, "Pad")
+        bass_name = {42: "Bass - Cello", 43: "Bass - Contrabass",
+                     32: "Bass - Acoustic", 35: "Bass - Fretless"}.get(args.bass_program, "Bass")
+        arp_name = {46: "Harp", 24: "Guitar", 0: "Piano",
+                    10: "Music Box", 9: "Glockenspiel"}.get(arp_prog, "Arp")
         extra_tracks = [
-            ("Pad - Strings", GM_STRINGS, pad_notes),
-            ("Bass - Cello", GM_CELLO, bass_notes),
-            ("Harp", harp_program, harp_notes),
+            (pad_name, args.pad_program, pad_notes),
+            (bass_name, args.bass_program, bass_notes),
+            (arp_name, arp_midi_prog, harp_notes),
         ]
         extra_voices = [
-            (pad_notes, GM_STRINGS, "Pad - Strings", (0.5, 0.5), None),
-            (bass_notes, GM_CELLO, "Bass - Cello", (0.55, 0.55), None),
-            (harp_notes, harp_program, "Harp", (0.4, 0.6), harp_sf2),
+            (pad_notes, args.pad_program, pad_name, (0.5, 0.5), None),
+            (bass_notes, args.bass_program, bass_name, (0.55, 0.55), None),
+            (harp_notes, arp_midi_prog, arp_name, (0.4, 0.6), arp_sf2),
         ]
-    write_midi_file(upper_notes, lower_notes, bpm, midi_path, extra_tracks)
+    # 主旋律两声部的乐器由 --upper/--lower-program 指定（默认 73/71）
+    upper_name = {73: "Flute", 40: "Violin", 68: "Oboe", 56: "Trumpet",
+                  0: "Piano"}.get(args.upper_program, "Upper")
+    lower_name = {71: "Clarinet", 46: "Harp", 42: "Cello",
+                  60: "French Horn"}.get(args.lower_program, "Lower")
+    main_programs = (args.upper_program, upper_name, args.lower_program, lower_name)
+    write_midi_file(upper_notes, lower_notes, bpm, midi_path, extra_tracks, main_programs)
     render_wav_file(
         upper_notes, lower_notes, bpm, wav_path,
         args.soundfont, args.no_soundfont, extra_voices,
         allow_download=not args.no_download,
+        main_programs=main_programs,
     )
 
     tonic_name = str(features["tonic_name"])

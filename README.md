@@ -56,6 +56,8 @@ img2music 照片.jpg --voices 2                       # 只要双声部
 img2music 照片.jpg --instruments flute-harp        # 换乐器组合
 img2music 照片.jpg --instruments violin-cello
 img2music 照片.jpg --instruments oboe-clarinet
+img2music 照片.jpg --auto-instruments              # 按图片内容自动选乐器（暖->柔和，冷->凌厉）
+img2music 照片.jpg --auto-instruments --auto-ai    # 再加 AI 视觉复核（需配密钥，见下）
 img2music 照片.jpg --out-dir ~/Desktop              # 换输出目录（默认 outputs/）
 img2music 照片.jpg --no-check                       # 跳过对位法检查报告
 img2music 照片.jpg --no-soundfont                   # 不用真实音源
@@ -70,6 +72,22 @@ img2music 照片.jpg --no-download                    # 不自动下载完整音
 | `flute-harp` | 长笛 | 音乐会竖琴 | 田园、落日、花 |
 | `violin-cello` | 小提琴 | 大提琴 | 温暖、抒情 |
 | `oboe-clarinet` | 双簧管 | 单簧管 | 木管二重奏 |
+| `trumpet-horn` | 小号 | 圆号 | 冷、暗、凌厉 |
+| `piano-cello` | 钢琴 | 大提琴 | 暗、沉稳安静 |
+
+自动选乐器（`--auto-instruments`，见 `combined/select_instruments.py`）：
+先量图片的暖色/冷色占比、亮度、饱和度、对比度、暗部占比，再按规则选组合——
+暖色多就柔和（长笛 + 竖琴 / 小提琴 + 大提琴），冷色多就凌厉（小号 + 圆号），
+暗而平静就钢琴 + 大提琴。不只选两个乐器：主旋律对子 + 合奏三声部
+（和声垫、低音、琶音）一共 5 件乐器都按图片配好，做进主版本里。
+离线可跑，同一张图永远选同一组。
+想再加 AI 视觉复核就加 `--auto-ai`，它会把图发给视觉模型再看一遍整套 5 件乐器的配器，
+不同意规则选的就改。密钥优先级：环境变量 `IMG2MUSIC_AI_API_KEY`，
+否则用已经存好的 DeepSeek 密钥（custom.deepseek，Hermes 同款；真密钥不进文件，
+只拿一个替身令牌，运行时换回）。模型默认 `deepseek-chat`（已验证 2026-11-29：
+能看图；菊花图和绝区零图两张都复核通过，和规则选的一致）。
+想换别的模型就设 `IMG2MUSIC_AI_MODEL`，换地址就设 `IMG2MUSIC_AI_BASE_URL`。
+两处密钥都没有就只用规则选，不报错。
 
 输出（在输出目录里，以图片文件名命名）：
 
@@ -92,6 +110,7 @@ python3 combined/render_pairs.py 名字.mid 103 名字 --pair flute-harp
 | `img2music.py` | 一键入口：串起作曲、检查、换乐器、转 MP3 |
 | `combined/img2music2_combined.py` | 作曲核心：双声部对位求解 + 合奏声部 + fluidsynth 渲染 + 检查报告 |
 | `combined/render_pairs.py` | 把已生成的双声部 MIDI 用指定乐器组合重渲染 |
+| `combined/select_instruments.py` | 按图片内容自动选乐器（确定性规则 + 可选 AI 视觉复核） |
 | `verify_two_voice.py` | 独立的双声部对位检查器（不依赖主程序） |
 | `combined/README-v1.md` / `README-v3.txt` | 合并前的两个版本说明（作曲核心由 V1 打底，并入 V3 的三条加严检查） |
 
